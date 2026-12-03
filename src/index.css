@@ -120,8 +120,22 @@ input {
   outline-offset: 3px;
 }
 
-.theme-slider {
-  accent-color: var(--accent-detail);
+.theme-slider:focus-visible {
+  outline: 2px solid var(--accent-detail);
+  outline-offset: 2px;
+  border-radius: 0.5rem;
+}
+
+.theme-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+}
+
+.theme-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel-strong);
 }
 
 /* Display-only backing, also isolates the original from the edited image below. */
@@ -137,7 +151,20 @@ input {
 }
 
 .theme-slider::-webkit-slider-thumb {
-  cursor: grab;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--accent-detail);
+}
+
+.theme-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent-detail);
 }
 
 .history-scrollbar {

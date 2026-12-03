@@ -36,6 +36,8 @@ test('comparison supports keyboard, dragging and resizing without painting', asy
   await brush.focus()
   await brush.press('ArrowRight')
   const brushSize = await brush.inputValue()
+  await expect(brush).toHaveAttribute('aria-valuetext', `${brushSize} px`)
+  await expect(brush.locator('..')).toContainText(`${brushSize} px`)
   const toggle = page.getByRole('button', {
     name: messages.original,
     exact: true,
@@ -76,7 +78,7 @@ test('comparison supports keyboard, dragging and resizing without painting', asy
   const position = Number(await slider.inputValue())
   expect(position).toBeGreaterThanOrEqual(74)
   expect(position).toBeLessThanOrEqual(76)
-  await expect(page.locator('.editor-shell img[draggable="false"]')).toHaveCSS(
+  await expect(page.getByRole('img', { name: messages.original })).toHaveCSS(
     'clip-path',
     `inset(0px 0px 0px ${position}%)`
   )

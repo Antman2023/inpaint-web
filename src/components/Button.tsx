@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, PointerEventHandler, ReactNode } from 'react'
 
 interface ButtonProps {
   children: ReactNode
@@ -11,7 +11,7 @@ interface ButtonProps {
   ariaPressed?: boolean
   disabled?: boolean
   onClick?: () => void
-  onEnter?: () => void
+  onEnter?: PointerEventHandler<HTMLButtonElement>
   onLeave?: () => void
 }
 
@@ -44,12 +44,8 @@ export default function Button(props: ButtonProps) {
       aria-pressed={ariaPressed}
       disabled={disabled}
       onClick={onClick}
-      onPointerEnter={() => {
-        onEnter?.()
-      }}
-      onPointerLeave={() => {
-        onLeave?.()
-      }}
+      onPointerEnter={onEnter}
+      onPointerLeave={onLeave}
       className={[
         'theme-control inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold sm:px-4',
         'disabled:pointer-events-none disabled:opacity-35',

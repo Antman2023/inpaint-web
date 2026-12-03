@@ -51,14 +51,15 @@ test('invalid upscale pixels preserve the current result and retry can succeed',
     name: messages.upscale,
     exact: true,
   })
-  const canvas = page.locator('.editor-shell canvas')
+  const image = page.locator('.editor-image')
   const history = page.locator('.history-scrollbar img')
   await expect(toolbar).toBeEnabled()
   await upscale.click()
   await expect(history).toHaveCount(1)
   await expect(toolbar).toBeEnabled()
   const originalStep = await history.getAttribute('src')
-  const pixels = await canvas.evaluate(el => el.toDataURL())
+  await expect(image).toHaveJSProperty('naturalWidth', 64)
+  const source = await image.getAttribute('src')
   await upscale.click()
   const failure = page.getByRole('dialog', {
     name: messages.processing_failed,
@@ -70,13 +71,15 @@ test('invalid upscale pixels preserve the current result and retry can succeed',
   await expect(history).toHaveCount(1)
   await expect(history).toHaveAttribute('src', originalStep)
   await expect(page.locator('#upscale-details')).toContainText('64 × 64')
-  await expect.poll(() => canvas.evaluate(el => el.toDataURL())).toBe(pixels)
+  await expect(image).toHaveAttribute('src', source)
+  await expect(image).toHaveJSProperty('naturalWidth', 64)
   expect(await page.evaluate(() => window.__upscaleRuns)).toBe(2)
   await failure
     .getByRole('button', { name: messages.repair_retry, exact: true })
     .click()
   await expect(history).toHaveCount(2)
   await expect(toolbar).toBeEnabled()
+  await expect(image).toHaveJSProperty('naturalWidth', 256)
   await expect(page.locator('#upscale-details')).toContainText('256 × 256')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(
@@ -85,5 +88,16 @@ test('invalid upscale pixels preserve the current result and retry can succeed',
       sessions: window.__upscaleSessions,
     }))
   ).toEqual({ runs: 6, sessions: 1 })
+  const firstStep = page.getByRole('button', {
+    name: `${messages.back_here} 1`,
+  })
+  await firstStep.hover()
+  await expect(image).toHaveAttribute('src', source)
+  await expect(page.locator('#upscale-details')).toContainText('256 × 256')
+  await firstStep.click()
+  await expect(firstStep).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('#upscale-details')).toContainText('64 × 64')
+  await page.getByRole('button', { name: messages.redo, exact: true }).click()
+  await expect(image).toHaveJSProperty('naturalWidth', 256)
   expect(errors).toEqual([])
 })

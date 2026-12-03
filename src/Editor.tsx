@@ -85,6 +85,11 @@ export default function Editor(props: EditorProps) {
   const [showBrush, setShowBrush] = useState(false)
   const hideBrushTimeoutRef = useRef<number>()
   const [showOriginal, setShowOriginal] = useState(false)
+  const [hoveredEntryId, setHoveredEntryId] = useState<number>()
+  const displayImage = showOriginal
+    ? sourceImage
+    : (history.entries.find(entry => entry.id === hoveredEntryId)?.image ??
+      sourceImage)
   const [isInpaintingLoading, setIsProcessingLoading] = useState(false)
   const [processingError, setProcessingError] = useState<
     | { operation: 'inpaint'; details: string; retry: () => void }
@@ -140,6 +145,7 @@ export default function Editor(props: EditorProps) {
     operationRef.current = controller
     setCancelling(false)
     setShowBrush(false)
+    setHoveredEntryId(undefined)
     setProcessingError(undefined)
     processingBusy.current = true
     setIsProcessingLoading(true)
@@ -208,62 +214,12 @@ export default function Editor(props: EditorProps) {
     [lifetime, ownedEntries]
   )
 
-  const draw = useCallback(
-    (index = history.index) => {
-      if (!context) {
-        return
-      }
-      context.clearRect(0, 0, context.canvas.width, context.canvas.height)
-      const currRender = history.entries[index]?.image ?? original
-      const { canvas } = context
-
-      const canvasContainer = canvasDiv.current
-      if (!canvasContainer) {
-        return
-      }
-      const { width: divWidth, height: divHeight } =
-        drawingArea(canvasContainer)
-      if (
-        !currRender.width ||
-        !currRender.height ||
-        divWidth <= 0 ||
-        divHeight <= 0
-      ) {
-        return
-      }
-
-      // 计算宽高比
-      const imgAspectRatio = currRender.width / currRender.height
-      const divAspectRatio = divWidth / divHeight
-
-      let canvasWidth: number
-      let canvasHeight: number
-
-      // 比较宽高比以决定如何缩放
-      if (divAspectRatio > imgAspectRatio) {
-        // div 较宽，基于高度缩放
-        canvasHeight = divHeight
-        canvasWidth = currRender.width * (divHeight / currRender.height)
-      } else {
-        // div 较窄，基于宽度缩放
-        canvasWidth = divWidth
-        canvasHeight = currRender.height * (divWidth / currRender.width)
-      }
-
-      const width = Math.max(1, Math.round(canvasWidth))
-      const height = Math.max(1, Math.round(canvasHeight))
-      // Resizing clears the drawing state and reallocates the backing buffer.
-      if (canvas.width !== width) canvas.width = width
-      if (canvas.height !== height) canvas.height = height
-      if (currRender?.src) {
-        context.drawImage(currRender, 0, 0, canvas.width, canvas.height)
-      } else {
-        context.drawImage(original, 0, 0, canvas.width, canvas.height)
-      }
-      drawStroke(context, currentLineRef.current)
-    },
-    [context, original, history]
-  )
+  const drawPreview = useCallback(() => {
+    if (!context) return
+    const { width, height } = context.canvas
+    context.clearRect(0, 0, width, height)
+    drawStroke(context, currentLineRef.current)
+  }, [context])
 
   const refreshCanvasMask = useCallback(() => {
     if (!context?.canvas.width || !context.canvas.height)
@@ -283,18 +239,24 @@ export default function Editor(props: EditorProps) {
     }
   }, [context])
 
-  useEffect(() => {
-    if (isOriginalLoaded && !isInpaintingLoading) draw()
-  }, [isOriginalLoaded, isInpaintingLoading, draw])
-
-  // Toolbars and translated labels can resize the workspace without a window
-  // resize. Observe the actual container and batch redraws into one frame.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = canvasDiv.current
     if (!container || !context || !isOriginalLoaded) return
-    // Source changes are painted above. Ignore the observer's initial delivery
-    // when layout has not changed, avoiding a second full image draw.
+    const { naturalWidth, naturalHeight } = displayImage
+    const fitCanvas = ({ width, height }: ReturnType<typeof drawingArea>) => {
+      if (width <= 0 || height <= 0) return
+      const scale = Math.min(width / naturalWidth, height / naturalHeight)
+      const { canvas } = context
+      const fittedWidth = Math.max(1, Math.round(naturalWidth * scale))
+      const fittedHeight = Math.max(1, Math.round(naturalHeight * scale))
+      if (canvas.width !== fittedWidth) canvas.width = fittedWidth
+      if (canvas.height !== fittedHeight) canvas.height = fittedHeight
+      drawPreview()
+    }
     let area = drawingArea(container)
+    fitCanvas(area)
+    // Toolbars and translated labels can resize the workspace without a window
+    // resize. Keep the image, stroke and comparison layers aligned.
     let frame: number | undefined
     const observer = new ResizeObserver(() => {
       const next = drawingArea(container)
@@ -303,7 +265,7 @@ export default function Editor(props: EditorProps) {
       frame = window.requestAnimationFrame(() => {
         frame = undefined
         area = drawingArea(container)
-        draw()
+        fitCanvas(area)
       })
     })
     observer.observe(container)
@@ -311,7 +273,11 @@ export default function Editor(props: EditorProps) {
       observer.disconnect()
       if (frame !== undefined) window.cancelAnimationFrame(frame)
     }
-  }, [context, draw, isOriginalLoaded])
+  }, [context, displayImage, drawPreview, isOriginalLoaded])
+
+  useLayoutEffect(() => {
+    if (!isInpaintingLoading) drawPreview()
+  }, [drawPreview, isInpaintingLoading])
 
   // Handle mouse interactions
   useEffect(() => {
@@ -356,7 +322,7 @@ export default function Editor(props: EditorProps) {
       if (paintFrame === undefined) {
         paintFrame = window.requestAnimationFrame(() => {
           paintFrame = undefined
-          draw()
+          drawPreview()
         })
       }
     }
@@ -429,7 +395,7 @@ export default function Editor(props: EditorProps) {
         })
         if (mountedRef.current) {
           currentLineRef.current = createEmptyLine()
-          draw()
+          drawPreview()
           setProcessingError({
             operation: 'inpaint',
             details: error instanceof Error ? error.message : String(error),
@@ -477,7 +443,7 @@ export default function Editor(props: EditorProps) {
       if (lastPoint?.x !== point.x || lastPoint?.y !== point.y) {
         currentLineRef.current.pts.push(point)
       }
-      draw()
+      drawPreview()
       if (canvas.hasPointerCapture(ev.pointerId)) {
         canvas.releasePointerCapture(ev.pointerId)
       }
@@ -492,7 +458,7 @@ export default function Editor(props: EditorProps) {
         canvas.releasePointerCapture(pointerId)
       }
       currentLineRef.current = createEmptyLine()
-      draw()
+      drawPreview()
     }
     const onPointerCancel = (ev: PointerEvent) => {
       if (activePointerId === ev.pointerId) cancelActiveStroke()
@@ -552,7 +518,7 @@ export default function Editor(props: EditorProps) {
         currentLineRef.current = createEmptyLine()
         // Changing brush settings replaces these handlers mid-stroke. Remove
         // the cancelled preview too, even when the canvas size/history is stable.
-        if (mountedRef.current) draw()
+        if (mountedRef.current) drawPreview()
       }
       canvas.removeEventListener('pointerdown', onPointerStart)
       canvas.removeEventListener('pointermove', onPointerMove)
@@ -568,7 +534,7 @@ export default function Editor(props: EditorProps) {
   }, [
     brushSize,
     context,
-    draw,
+    drawPreview,
     refreshCanvasMask,
     isOriginalLoaded,
     currentRender,
@@ -616,12 +582,14 @@ export default function Editor(props: EditorProps) {
   const undo = useCallback(() => {
     if (processingBusy.current) return
     currentLineRef.current = createEmptyLine()
+    setHoveredEntryId(undefined)
     dispatchHistory({ type: 'undo' })
   }, [])
 
   const redo = useCallback(() => {
     if (processingBusy.current) return
     currentLineRef.current = createEmptyLine()
+    setHoveredEntryId(undefined)
     dispatchHistory({ type: 'redo' })
   }, [])
 
@@ -676,15 +644,19 @@ export default function Editor(props: EditorProps) {
     }
   }, [canUndo, canRedo, undo, redo, cancelProcessing])
 
-  const backTo = useCallback((index: number) => {
-    if (processingBusy.current) return
-    currentLineRef.current = createEmptyLine()
-    dispatchHistory({ type: 'select', index })
-  }, [])
+  const backTo = useCallback(
+    (index: number) => {
+      if (processingBusy.current || index === history.index) return
+      currentLineRef.current = createEmptyLine()
+      setHoveredEntryId(undefined)
+      dispatchHistory({ type: 'select', index })
+    },
+    [history.index]
+  )
 
   const backHereLabel = message('back_here')
   const historyStepLabel = message('history_step')
-  const History = useMemo(
+  const historyItems = useMemo(
     () =>
       history.entries.map((render, index) => {
         return (
@@ -727,12 +699,11 @@ export default function Editor(props: EditorProps) {
                 justifyContent: 'center',
               }}
               onClick={() => backTo(index)}
-              onEnter={() => {
-                if (!processingBusy.current) draw(index)
+              onEnter={event => {
+                if (event.pointerType === 'mouse' && !processingBusy.current)
+                  setHoveredEntryId(render.id)
               }}
-              onLeave={() => {
-                if (!processingBusy.current) draw()
-              }}
+              onLeave={() => setHoveredEntryId(undefined)}
             >
               <div
                 style={{
@@ -747,14 +718,7 @@ export default function Editor(props: EditorProps) {
           </div>
         )
       }),
-    [
-      history,
-      backTo,
-      draw,
-      isInpaintingLoading,
-      backHereLabel,
-      historyStepLabel,
-    ]
+    [history, backTo, isInpaintingLoading, backHereLabel, historyStepLabel]
   )
 
   const handleSliderStart = () => {
@@ -891,7 +855,7 @@ export default function Editor(props: EditorProps) {
             'theme-surface history-scrollbar relative mt-3 flex h-28 w-full max-w-5xl flex-none flex-row items-center gap-4 overflow-x-auto rounded-2xl border border-line bg-panel p-3 shadow-sm',
           ].join(' ')}
         >
-          {History}
+          {historyItems}
         </div>
       )}
       {/* 画图 */}
@@ -913,9 +877,17 @@ export default function Editor(props: EditorProps) {
             )}
           </div>
         )}
-        <div className="relative flex items-center justify-center">
+        <div className="relative flex items-center justify-center rounded-xl shadow-2xl shadow-black/20">
+          {isOriginalLoaded && (
+            <img
+              src={displayImage.src}
+              alt=""
+              draggable={false}
+              className="editor-image transparency-grid pointer-events-none absolute inset-0 h-full w-full max-w-none rounded-xl"
+            />
+          )}
           <canvas
-            className="transparency-grid touch-none rounded-xl shadow-2xl shadow-black/20"
+            className="relative touch-none rounded-xl"
             style={showBrush ? { cursor: 'none' } : {}}
             ref={r => {
               if (r && !context) {
@@ -1086,6 +1058,7 @@ export default function Editor(props: EditorProps) {
           icon={<EyeIcon className="w-6 h-6" />}
           onClick={() => {
             setShowBrush(false)
+            setHoveredEntryId(undefined)
             setShowOriginal(current => !current)
           }}
         >

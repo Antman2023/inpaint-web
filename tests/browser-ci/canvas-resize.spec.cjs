@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test')
 
-test('image loading draws once and workspace resizing redraws the image', async ({
+test('painting and resizing update the mask without painting the underlying image into the canvas', async ({
   page,
   baseURL,
 }) => {
@@ -36,8 +36,12 @@ test('image loading draws once and workspace resizing redraws the image', async 
     'disabled',
     false
   )
+  const canvas = page.locator('.editor-shell canvas')
+  const image = page.locator('.editor-image')
+  await expect(image).toHaveJSProperty('naturalWidth', 160)
+  const source = await image.getAttribute('src')
   const inspect = () =>
-    page.locator('.editor-shell canvas').evaluate(async canvas => {
+    canvas.evaluate(async canvas => {
       await new Promise(resolve =>
         requestAnimationFrame(() => requestAnimationFrame(resolve))
       )
@@ -45,30 +49,46 @@ test('image loading draws once and workspace resizing redraws the image', async 
         draws: window.__editorDraws,
         width: canvas.width,
         height: canvas.height,
-        pixel: Array.from(
-          canvas
-            .getContext('2d')
-            .getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data
-        ),
+        imageWidth: canvas.previousElementSibling.clientWidth,
+        imageHeight: canvas.previousElementSibling.clientHeight,
+        alpha: canvas
+          .getContext('2d')
+          .getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3],
       }
     })
   const initial = await inspect()
-  expect(initial.draws).toBe(1)
-  expect(initial.pixel).toEqual([68, 136, 187, 255])
+  expect(initial.alpha).toBe(0)
+  const bounds = await canvas.boundingBox()
+  await page.mouse.move(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2
+  )
+  await page.mouse.down()
+  await expect.poll(async () => (await inspect()).alpha).toBeGreaterThan(0)
+  const painted = await inspect()
   await page.setViewportSize({ width: 700, height: 600 })
   await expect.poll(async () => (await inspect()).width).not.toBe(initial.width)
   const resized = await inspect()
-  expect(resized.draws).toBeGreaterThan(initial.draws)
+  expect(resized.draws).toBe(0)
   expect(Math.abs(resized.width - resized.height * 2)).toBeLessThanOrEqual(1)
-  expect(resized.pixel).toEqual(initial.pixel)
+  expect(resized.imageWidth).toBe(resized.width)
+  expect(resized.imageHeight).toBe(resized.height)
+  expect(resized.alpha).toBe(painted.alpha)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect.poll(async () => (await inspect()).alpha).toBe(0)
   // The outer box can stay the same while padding reduces the drawing area.
   await canvasPadding(page, 180)
   await expect
     .poll(async () => (await inspect()).width)
     .toBeLessThan(resized.width)
   const padded = await inspect()
-  expect(padded.pixel).toEqual(initial.pixel)
+  expect(padded.alpha).toBe(0)
+  expect(padded.draws).toBe(0)
+  expect(padded.imageWidth).toBe(padded.width)
+  expect(padded.imageHeight).toBe(padded.height)
   expect(Math.abs(padded.width - padded.height * 2)).toBeLessThanOrEqual(1)
+  await expect(image).toHaveAttribute('src', source)
 })
 
 async function canvasPadding(page, padding) {

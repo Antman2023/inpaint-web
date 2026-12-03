@@ -55,17 +55,15 @@ test('unavailable editor canvas shows recovery actions and a new import can reco
     false
   )
   await expect(page.getByRole('alert')).toHaveCount(0)
-  await expect
-    .poll(() =>
-      page
-        .locator('.editor-shell canvas')
-        .evaluate(canvas =>
-          Array.from(
-            canvas
-              .getContext('2d')
-              .getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data
-          )
-        )
-    )
-    .toEqual([68, 136, 187, 255])
+  const image = page.locator('.editor-image')
+  await expect(image).toHaveJSProperty('naturalWidth', 64)
+  expect(
+    await image.evaluate(image => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d')
+      context.drawImage(image, 0, 0, 1, 1)
+      return Array.from(context.getImageData(0, 0, 1, 1).data)
+    })
+  ).toEqual([68, 136, 187, 255])
 })
