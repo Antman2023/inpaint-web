@@ -1,6 +1,6 @@
 export interface BrushStroke {
-  // Coordinates and brush width are relative to the canvas, so a resize
-  // preserves the selected part of the image.
+  // Coordinates and brush width are relative to the full image, never the
+  // visible crop. The same stroke can be rendered at source or preview size.
   size?: number
   // Append while drawing; use a new array when replacing existing points.
   pts: { x: number; y: number }[]
@@ -21,13 +21,14 @@ const paths = new WeakMap<
 export function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: BrushStroke,
-  color = 'rgba(255, 0, 0, 0.5)'
+  color = 'rgba(255, 0, 0, 0.5)',
+  imageSize: { width: number; height: number } = ctx.canvas
 ) {
   if (!stroke.pts.length || !stroke.size) {
     paths.delete(stroke)
     return
   }
-  const { width, height } = ctx.canvas
+  const { width, height } = imageSize
   const size = stroke.size * width
   ctx.strokeStyle = color
   ctx.fillStyle = color

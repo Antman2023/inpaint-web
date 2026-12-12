@@ -26,7 +26,7 @@ test('inpainting releases RGB and mask inputs before asynchronous output convers
           return { rgb }
         },
         readResizedMask: async () => {
-          const mask = new Uint8Array(64 * 64)
+          const mask = new Uint8Array(64 * 64).fill(255, 0, 2048)
           maskRef = new WeakRef(mask)
           return mask
         },
@@ -45,6 +45,7 @@ test('inpainting releases RGB and mask inputs before asynchronous output convers
         }),
       },
       './postprocess': {
+        ...loadModule('src/adapters/postprocess.ts'),
         planarToImageData: async data => {
           reachedOutput()
           await new Promise(resolve => {
@@ -77,6 +78,7 @@ test('inpainting releases RGB and mask inputs before asynchronous output convers
     finishOutput()
     const result = await operation
     assert.equal(result.length, 3 * 64 * 64)
+    assert.equal(result[0], 0)
     assert.equal(result.at(-1), 23)
   }
 })

@@ -14,7 +14,7 @@ export default function Slider(props: SliderProps) {
   const { value, label, min, max, disabled, onChange, onStart } = props
 
   return (
-    <label className="inline-flex w-full min-w-0 items-center gap-3 text-sm font-medium text-ink sm:w-auto">
+    <label className="inline-flex w-full min-w-0 items-center gap-3 text-sm font-medium text-ink md:w-auto">
       <span className="whitespace-nowrap text-muted">{label}</span>
       <input
         aria-label={typeof label === 'string' ? label : undefined}

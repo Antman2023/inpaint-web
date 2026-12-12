@@ -3502,6 +3502,38 @@ test('inpainting preserves transparent and partially transparent source pixels',
   )
 })
 
+test('inpainting restores unselected RGB across short gaps, long runs and a batch boundary', async () => {
+  const { restoreUnmaskedPixels } = loadModule('src/adapters/postprocess.ts')
+  const pixels = 1_000_040
+  const source = new Uint8Array(pixels * 3)
+  const output = new Uint8Array(pixels * 3).fill(77)
+  const mask = new Uint8Array(pixels).fill(255)
+  const painted = [0, 2, 18, 35, 36, 999_995, 1_000_005, pixels - 1]
+  for (const i of painted) mask[i] = 0
+  for (let channel = 0; channel < 3; channel++)
+    source.fill(channel + 1, channel * pixels, (channel + 1) * pixels)
+  const expected = source.slice()
+  for (const i of painted) {
+    for (let channel = 0; channel < 3; channel++)
+      expected[channel * pixels + i] = 77
+  }
+  await restoreUnmaskedPixels(output, source, mask)
+  assert.deepEqual(output, expected)
+})
+
+test('cancelling mask composition skips the remaining pixel batches', async () => {
+  const controller = new AbortController()
+  const { restoreUnmaskedPixels } = loadModule('src/adapters/postprocess.ts')
+  const mask = new Uint8Array(1_000_001).fill(255)
+  const output = new Uint8Array(mask.length * 3)
+  const source = new Uint8Array(output.length).fill(42)
+  const task = restoreUnmaskedPixels(output, source, mask, controller.signal)
+  controller.abort()
+  await assert.rejects(task, { name: 'AbortError' })
+  assert.equal(output[999_999], 42)
+  assert.equal(output[1_000_000], 0)
+})
+
 test('inpaint output conversion yields between batches and never returns cancelled pixels', async () => {
   const controller = new AbortController()
   let yields = 0,

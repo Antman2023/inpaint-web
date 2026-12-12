@@ -1,12 +1,16 @@
 import { imageDataToBlob, withImage } from '../imageResources'
-import { readImageChannels, readResizedMask } from './preprocess'
+import {
+  type MaskSource,
+  readImageChannels,
+  readResizedMask,
+} from './preprocess'
 import {
   getSession,
   withRuntime,
   type SessionStage,
   type ModelProgress,
 } from './runtime'
-import { planarToImageData } from './postprocess'
+import { planarToImageData, restoreUnmaskedPixels } from './postprocess'
 import type { InferenceSession } from 'onnxruntime-web'
 
 export type InpaintStage =
@@ -17,7 +21,7 @@ export type InpaintStage =
 
 async function inpaintPixels(
   image: HTMLImageElement,
-  mask: HTMLCanvasElement | HTMLImageElement,
+  mask: MaskSource,
   session: InferenceSession,
   onStage?: (stage: InpaintStage) => void,
   signal?: AbortSignal
@@ -41,14 +45,25 @@ async function inpaintPixels(
   // Give the browser a chance to paint status and deliver cancellation.
   await new Promise(resolve => setTimeout(resolve, 16))
   signal?.throwIfAborted()
-  const results = await session.run(feed)
+  // Do not race active inference: the runtime lock must outlive session.run.
+  const output = (await session.run(feed))[outputName]
+  signal?.throwIfAborted()
+  onStage?.('processing_output')
+  if (!(output?.data instanceof Uint8Array))
+    throw new TypeError('Expected a uint8 output tensor')
+  if (
+    output.dims.join(',') !== `1,3,${height},${width}` ||
+    output.data.length !== width * height * 3
+  )
+    throw new Error('Unexpected inpainting output shape or data length')
+  await restoreUnmaskedPixels(output.data, rgb, selection, signal)
   // Drop RGB and mask inputs before the asynchronous output conversion.
-  return { output: results[outputName], alpha }
+  return { rgb: output.data, alpha }
 }
 
 export default function run(
   source: File | HTMLImageElement,
-  mask: HTMLCanvasElement | HTMLImageElement,
+  mask: MaskSource,
   onStage?: (stage: InpaintStage) => void,
   signal?: AbortSignal,
   onModelProgress?: (status: ModelProgress) => void
@@ -65,25 +80,15 @@ export default function run(
         signal?.throwIfAborted()
         onStage?.('processing_prepare')
         const { naturalWidth: width, naturalHeight: height } = image
-        const { output, alpha } = await inpaintPixels(
+        const { rgb, alpha } = await inpaintPixels(
           image,
           mask,
           session,
           onStage,
           signal
         )
-        // Do not race active inference: the runtime lock must outlive session.run.
-        signal?.throwIfAborted()
-        onStage?.('processing_output')
-        if (!(output?.data instanceof Uint8Array))
-          throw new TypeError('Expected a uint8 output tensor')
-        if (
-          output.dims.join(',') !== `1,3,${height},${width}` ||
-          output.data.length !== width * height * 3
-        )
-          throw new Error('Unexpected inpainting output shape or data length')
         const result = await planarToImageData(
-          output.data,
+          rgb,
           alpha,
           width,
           height,

@@ -1,4 +1,7 @@
+import { type BrushStroke, drawStroke } from '../brush'
+
 type PixelSource = HTMLImageElement | HTMLCanvasElement
+export type MaskSource = PixelSource | BrushStroke
 
 function dimensions(image: PixelSource) {
   return 'naturalWidth' in image
@@ -17,9 +20,9 @@ function validateDimensions(width: number, height: number) {
 }
 
 async function readPixelBatches(
-  image: PixelSource,
   width: number,
   height: number,
+  paint: (context: CanvasRenderingContext2D) => void,
   consume: (data: Uint8ClampedArray, start: number) => void,
   signal?: AbortSignal
 ) {
@@ -32,8 +35,8 @@ async function readPixelBatches(
     // which can change rounding of semi-transparent RGB values.
     const ctx = canvas.getContext('2d', { willReadFrequently: false })
     if (!ctx) throw new Error('Unable to get canvas context')
-    ctx.drawImage(image, 0, 0, width, height)
     // Draw once so scaling and interpolation are identical across strip edges.
+    paint(ctx)
     // Bound each temporary RGBA array instead of reading the entire image at once.
     const rowsPerBatch = Math.max(1, Math.floor(1_000_000 / width))
     for (let y = 0; y < height; y += rowsPerBatch) {
@@ -77,9 +80,9 @@ export async function readImageChannels(
     : new Uint8Array(pixels * 3)
   let alpha: Uint8Array | undefined
   await readPixelBatches(
-    image,
     width,
     height,
+    ctx => ctx.drawImage(image, 0, 0, width, height),
     (data, start) => {
       for (let local = 0; local < data.length / 4; local++) {
         const i = start + local
@@ -117,19 +120,72 @@ export function readMask(image: PixelSource, signal?: AbortSignal) {
   return readResizedMask(image, width, height, signal)
 }
 
+// The model needs a full single-channel mask, but a local correction doesn't
+// need a full RGBA canvas. Rasterize only the stroke bounds at source scale.
+async function readStrokeMask(
+  stroke: BrushStroke,
+  width: number,
+  height: number,
+  signal?: AbortSignal
+) {
+  const output = new Uint8Array(width * height).fill(255)
+  if (!stroke.size || !stroke.pts.length) return output
+  // At high magnification one output pixel can be wider than the brush.
+  const diameter = Math.max(1, stroke.size * width)
+  const radius = diameter / 2
+  let minX = width,
+    minY = height,
+    maxX = 0,
+    maxY = 0
+  for (const { x, y } of stroke.pts) {
+    minX = Math.min(minX, x * width)
+    minY = Math.min(minY, y * height)
+    maxX = Math.max(maxX, x * width)
+    maxY = Math.max(maxY, y * height)
+  }
+  const left = Math.max(0, Math.floor(minX - radius))
+  const top = Math.max(0, Math.floor(minY - radius))
+  const columns = Math.min(width, Math.ceil(maxX + radius)) - left
+  const rows = Math.min(height, Math.ceil(maxY + radius)) - top
+  let rowOffset = top * width + left
+  await readPixelBatches(
+    columns,
+    rows,
+    ctx => {
+      ctx.translate(-left, -top)
+      drawStroke(ctx, { pts: stroke.pts, size: diameter / width }, 'white', {
+        width,
+        height,
+      })
+    },
+    data => {
+      // White on a transparent canvas: coverage marks the selected pixels.
+      for (let start = 0; start < data.length; start += columns * 4) {
+        for (let x = 0; x < columns; x++) {
+          if (data[start + x * 4 + 3]) output[rowOffset + x] = 0
+        }
+        rowOffset += width
+      }
+    },
+    signal
+  )
+  return output
+}
+
 export async function readResizedMask(
-  image: PixelSource,
+  image: MaskSource,
   width: number,
   height: number,
   signal?: AbortSignal
 ) {
   signal?.throwIfAborted()
   validateDimensions(width, height)
+  if ('pts' in image) return readStrokeMask(image, width, height, signal)
   const output = new Uint8Array(width * height)
   await readPixelBatches(
-    image,
     width,
     height,
+    ctx => ctx.drawImage(image, 0, 0, width, height),
     (data, start) => {
       for (let i = 0; i < data.length / 4; i++) {
         const red = data[i * 4]

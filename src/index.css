@@ -87,7 +87,8 @@ input {
 }
 
 .theme-surface,
-.theme-control {
+.theme-control,
+.view-control {
   transition:
     color 180ms ease,
     background-color 180ms ease,
@@ -115,9 +116,115 @@ input {
 }
 
 .sample-button:focus-visible,
-.theme-control:focus-visible {
+.theme-control:focus-visible,
+.editor-actions fieldset:focus-visible,
+.view-control:focus-visible {
   outline: 2px solid var(--accent-detail);
   outline-offset: 3px;
+}
+
+/* Keep the image and the actions reachable together on landscape phones. */
+@media (min-width: 35rem) and (max-height: 32rem) {
+  .editor-shell:has(.image-stage) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 16rem;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    column-gap: 0.75rem;
+    padding-inline: 0.75rem;
+  }
+
+  .editor-shell > [role='status'],
+  .view-toolbar {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
+  .view-toolbar {
+    grid-row: 2;
+    padding-top: 0.25rem;
+  }
+
+  .view-toolbar .history-scrollbar {
+    order: 0;
+    flex: 1;
+    width: auto;
+  }
+
+  .image-stage {
+    grid-area: 3 / 1;
+    align-self: stretch;
+    min-height: 0;
+    padding-block: 0.5rem;
+  }
+
+  .editor-actions {
+    grid-area: 3 / 2;
+    max-height: 100%;
+    padding: 0.25rem;
+    overflow-y: auto;
+  }
+
+  #upscale-details {
+    margin-bottom: 0.25rem;
+    line-height: 1rem;
+  }
+
+  .editor-actions fieldset {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0.5rem;
+    margin-bottom: 0;
+  }
+
+  .brush-control,
+  .editor-actions fieldset > button:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .brush-control {
+    display: block;
+    padding: 0;
+  }
+
+  .brush-control label {
+    width: 100%;
+    gap: 0.5rem;
+  }
+
+  .brush-control input {
+    min-width: 4rem;
+  }
+
+  .processing-description {
+    display: none;
+  }
+}
+
+@layer components {
+  .view-control {
+    display: inline-flex;
+    min-width: 2.5rem;
+    height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+    cursor: pointer;
+  }
+
+  .view-control:enabled:not([aria-pressed='true']):hover {
+    background: var(--hover);
+  }
+
+  .view-control[aria-pressed='true'] {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+
+  .view-control:disabled {
+    cursor: default;
+    opacity: 0.35;
+  }
 }
 
 .theme-slider:focus-visible {
@@ -215,6 +322,7 @@ input {
 
   .theme-surface,
   .theme-control,
+  .view-control,
   .sample-button {
     transition: none;
   }

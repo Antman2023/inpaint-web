@@ -3,6 +3,54 @@ import {
   readImageChannels,
   readResizedMask,
 } from '../src/adapters/preprocess.ts'
+import { drawStroke } from '../src/brush.ts'
+
+// Compare the cropped rasterization against a full-size native canvas, including
+// points at the image boundary and a long stroke spanning multiple readbacks.
+export async function runStrokeMaskSmoke() {
+  const reference = document.createElement('canvas')
+  let reads = []
+  const read = CanvasRenderingContext2D.prototype.getImageData
+  const compare = async (width, height, size, pts) => {
+    reference.width = width
+    reference.height = height
+    const stroke = { size, pts }
+    const ctx = reference.getContext('2d', { willReadFrequently: false })
+    drawStroke(ctx, stroke, 'white')
+    const rgba = read.call(ctx, 0, 0, width, height).data
+    reads = []
+    const selected = await readResizedMask(stroke, width, height)
+    if (selected.length !== width * height)
+      throw new Error('Incomplete stroke mask')
+    for (let i = 0; i < selected.length; i++) {
+      if (selected[i] !== (rgba[i * 4 + 3] ? 0 : 255))
+        throw new Error(`Stroke coverage differs at pixel ${i}`)
+    }
+  }
+  try {
+    CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+      reads.push([this.canvas.width, this.canvas.height])
+      return read.apply(this, args)
+    }
+    await compare(2048, 1536, 1 / 32, [{ x: 0.75, y: 0.25 }])
+    const localReadbacks = reads
+    await compare(1201, 1207, 0.04, [
+      { x: 0.1, y: 0.1 },
+      { x: 0.9, y: 0.9 },
+    ])
+    const strips = reads.length
+    await compare(256, 128, 0.125, [{ x: 1, y: 0 }])
+    const tiny = await readResizedMask(
+      { size: 0.001, pts: [{ x: 0.5, y: 0.5 }] },
+      16,
+      8
+    )
+    return { localReadbacks, strips, tinyTapSelected: tiny.includes(0) }
+  } finally {
+    CanvasRenderingContext2D.prototype.getImageData = read
+    reference.width = reference.height = 0
+  }
+}
 
 export async function runPreprocessSmoke() {
   const source = document.createElement('canvas')

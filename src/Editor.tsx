@@ -1,15 +1,12 @@
 // @refresh reset
 // Hot updates need fresh controllers and history URLs after cleanup releases them.
-/* eslint-disable jsx-a11y/click-events-have-key-events */
-/* eslint-disable jsx-a11y/no-static-element-interactions */
-import { DownloadIcon, EyeIcon, ReplyIcon } from '@heroicons/react/outline'
+import { DownloadIcon, EyeIcon } from '@heroicons/react/outline'
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
   useState,
   useRef,
-  useMemo,
   useReducer,
 } from 'react'
 import Button from './components/Button'
@@ -30,32 +27,16 @@ import type { UpscaleStatus } from './adapters/superResolution'
 import { historyReducer } from './history'
 import { getUpscalePlan } from './imageSize'
 import RepairRuntime from './components/RepairRuntime'
-import ImageComparison from './components/ImageComparison'
-import { type BrushStroke, drawStroke } from './brush'
+import HistoryControls from './components/HistoryControls'
+import ImageWorkspace, {
+  type WorkspaceHandle,
+} from './components/ImageWorkspace'
+import type { BrushStroke } from './brush'
 
 interface EditorProps {
   file: File
 }
 
-function createEmptyLine(): BrushStroke {
-  return { pts: [] }
-}
-
-function drawingArea(container: HTMLElement) {
-  const padding = getComputedStyle(container)
-  return {
-    width:
-      container.clientWidth -
-      parseFloat(padding.paddingLeft) -
-      parseFloat(padding.paddingRight),
-    height:
-      container.clientHeight -
-      parseFloat(padding.paddingTop) -
-      parseFloat(padding.paddingBottom),
-  }
-}
-
-const BRUSH_HIDE_ON_SLIDER_CHANGE_TIMEOUT = 2000
 export default function Editor(props: EditorProps) {
   const { file } = props
   const [lifetime] = useState(() => new AbortController())
@@ -79,11 +60,7 @@ export default function Editor(props: EditorProps) {
   )
   const canUndo = history.index >= 0
   const canRedo = history.index < history.entries.length - 1
-  const [context, setContext] = useState<CanvasRenderingContext2D>()
-  const currentLineRef = useRef<BrushStroke>(createEmptyLine())
-  const brushRef = useRef<HTMLDivElement>(null)
-  const [showBrush, setShowBrush] = useState(false)
-  const hideBrushTimeoutRef = useRef<number>()
+  const workspaceRef = useRef<WorkspaceHandle>(null)
   const [showOriginal, setShowOriginal] = useState(false)
   const [hoveredEntryId, setHoveredEntryId] = useState<number>()
   const displayImage = showOriginal
@@ -125,10 +102,6 @@ export default function Editor(props: EditorProps) {
     setCancelling(true)
     operationRef.current.abort()
   }, [])
-  const modalRef = useRef(null)
-  const historyListRef = useRef<HTMLDivElement>(null)
-  const scaledBrushSize = brushSize
-  const canvasDiv = useRef<HTMLDivElement>(null)
   const [downloaded, setDownloaded] = useState(true)
   const [downloadProgress, setDownloadProgress] = useState<number | null>(0)
   const [inpaintStage, setInpaintStage] = useState<InpaintStage | null>(null)
@@ -144,7 +117,6 @@ export default function Editor(props: EditorProps) {
     if (lifetime.signal.aborted) abort()
     operationRef.current = controller
     setCancelling(false)
-    setShowBrush(false)
     setHoveredEntryId(undefined)
     setProcessingError(undefined)
     processingBusy.current = true
@@ -157,8 +129,6 @@ export default function Editor(props: EditorProps) {
         lifetime.signal.removeEventListener('abort', abort)
         operationRef.current = undefined
         processingBusy.current = false
-        if (controller.signal.aborted)
-          currentLineRef.current = createEmptyLine()
         if (mountedRef.current) {
           setCancelling(false)
           setInpaintStage(null)
@@ -197,7 +167,6 @@ export default function Editor(props: EditorProps) {
         return
       }
       ownedEntries.set(entry.id, entry)
-      currentLineRef.current = createEmptyLine()
       dispatchHistory({ type: 'append', entry, sizeOf: item => item.bytes })
     },
     [ownedEntries]
@@ -209,168 +178,24 @@ export default function Editor(props: EditorProps) {
       lifetime.abort()
       for (const entry of ownedEntries.values()) releaseEntry(entry)
       ownedEntries.clear()
-      window.clearTimeout(hideBrushTimeoutRef.current)
     },
     [lifetime, ownedEntries]
   )
 
-  const drawPreview = useCallback(() => {
-    if (!context) return
-    const { width, height } = context.canvas
-    context.clearRect(0, 0, width, height)
-    drawStroke(context, currentLineRef.current)
-  }, [context])
-
-  const refreshCanvasMask = useCallback(() => {
-    if (!context?.canvas.width || !context.canvas.height)
-      throw new Error('canvas has invalid size')
-    const snapshot = document.createElement('canvas')
-    try {
-      snapshot.width = context.canvas.width
-      snapshot.height = context.canvas.height
-      const ctx = snapshot.getContext('2d')
-      if (!ctx) throw new Error('could not retrieve mask canvas')
-      drawStroke(ctx, currentLineRef.current, 'white')
-      return snapshot
-    } catch (error) {
-      snapshot.width = 0
-      snapshot.height = 0
-      throw error
-    }
-  }, [context])
-
-  useLayoutEffect(() => {
-    const container = canvasDiv.current
-    if (!container || !context || !isOriginalLoaded) return
-    const { naturalWidth, naturalHeight } = displayImage
-    const fitCanvas = ({ width, height }: ReturnType<typeof drawingArea>) => {
-      if (width <= 0 || height <= 0) return
-      const scale = Math.min(width / naturalWidth, height / naturalHeight)
-      const { canvas } = context
-      const fittedWidth = Math.max(1, Math.round(naturalWidth * scale))
-      const fittedHeight = Math.max(1, Math.round(naturalHeight * scale))
-      if (canvas.width !== fittedWidth) canvas.width = fittedWidth
-      if (canvas.height !== fittedHeight) canvas.height = fittedHeight
-      drawPreview()
-    }
-    let area = drawingArea(container)
-    fitCanvas(area)
-    // Toolbars and translated labels can resize the workspace without a window
-    // resize. Keep the image, stroke and comparison layers aligned.
-    let frame: number | undefined
-    const observer = new ResizeObserver(() => {
-      const next = drawingArea(container)
-      if (next.width === area.width && next.height === area.height) return
-      if (frame !== undefined) return
-      frame = window.requestAnimationFrame(() => {
-        frame = undefined
-        area = drawingArea(container)
-        fitCanvas(area)
-      })
-    })
-    observer.observe(container)
-    return () => {
-      observer.disconnect()
-      if (frame !== undefined) window.cancelAnimationFrame(frame)
-    }
-  }, [context, displayImage, drawPreview, isOriginalLoaded])
-
-  useLayoutEffect(() => {
-    if (!isInpaintingLoading) drawPreview()
-  }, [drawPreview, isInpaintingLoading])
-
-  // Handle mouse interactions
-  useEffect(() => {
-    const canvas = context?.canvas
-    if (!canvas) {
-      return
-    }
-    let activePointerId: number | null = null
-    let paintFrame: number | undefined
-    let brushFrame: number | undefined
-    let brushX = 0
-    let brushY = 0
-    const cancelPaintFrame = () => {
-      if (paintFrame !== undefined) window.cancelAnimationFrame(paintFrame)
-      paintFrame = undefined
-    }
-
-    const updateBrushPosition = (ev: PointerEvent) => {
-      brushX = ev.clientX - scaledBrushSize / 2
-      brushY = ev.clientY - scaledBrushSize / 2
-      if (brushFrame === undefined) {
-        brushFrame = window.requestAnimationFrame(() => {
-          brushFrame = undefined
-          if (brushRef.current) {
-            brushRef.current.style.transform = `translate3d(${brushX}px, ${brushY}px, 0)`
-          }
-        })
-      }
-    }
-    const getCanvasPoint = (ev: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect()
-      return {
-        x: (ev.clientX - rect.left) / rect.width,
-        y: (ev.clientY - rect.top) / rect.height,
-      }
-    }
-    const onPaint = (px: number, py: number) => {
-      // Pressure-only pen events can repeat a position without changing the mask.
-      const lastPoint = currentLineRef.current.pts.at(-1)
-      if (lastPoint?.x === px && lastPoint?.y === py) return
-      currentLineRef.current.pts.push({ x: px, y: py })
-      if (paintFrame === undefined) {
-        paintFrame = window.requestAnimationFrame(() => {
-          paintFrame = undefined
-          drawPreview()
-        })
-      }
-    }
-    const onPointerMove = (ev: PointerEvent) => {
-      updateBrushPosition(ev)
-      if (activePointerId !== ev.pointerId) {
-        return
-      }
-      ev.preventDefault()
-      // Browsers may merge several hardware samples into one pointermove.
-      // Preserve the full path while keeping drawing limited to one frame.
-      const rect = canvas.getBoundingClientRect()
-      for (const sample of ev.getCoalescedEvents?.() ?? []) {
-        onPaint(
-          (sample.clientX - rect.left) / rect.width,
-          (sample.clientY - rect.top) / rect.height
-        )
-      }
-      // Also covers unsupported APIs and events with no coalesced samples.
-      onPaint(
-        (ev.clientX - rect.left) / rect.width,
-        (ev.clientY - rect.top) / rect.height
-      )
-    }
-
-    const processStroke = async () => {
-      if (!isOriginalLoaded || showOriginal || processingBusy.current) {
-        return
-      }
-      if (!currentLineRef.current.pts.length) {
-        return
-      }
-      const stroke = currentLineRef.current
+  const processStroke = useCallback(
+    async (stroke: BrushStroke) => {
+      if (!isOriginalLoaded || showOriginal || processingBusy.current) return
       const loading = onloading()
-      let snapshot: HTMLCanvasElement | undefined
       try {
-        snapshot = refreshCanvasMask()
         const start = Date.now()
         console.log('inpaint_start')
-        // each time based on the last result, the first is the original
-        const newFile = currentRender ?? original
         const { default: inpaint } = await waitForAbort(
           import('./adapters/inpainting'),
           loading.signal
         )
         const res = await inpaint(
-          newFile,
-          snapshot,
+          sourceImage,
+          stroke,
           stage => {
             if (mountedRef.current && !loading.signal.aborted)
               setInpaintStage(stage)
@@ -385,192 +210,27 @@ export default function Editor(props: EditorProps) {
           throw new Error('empty response')
         }
         await commitResult(res, loading.signal)
-        console.log('inpaint_processed', {
-          duration: Date.now() - start,
-        })
+        console.log('inpaint_processed', { duration: Date.now() - start })
       } catch (error) {
-        if (loading.signal.aborted) return
-        console.log('inpaint_failed', {
-          error,
+        if (loading.signal.aborted || !mountedRef.current) return
+        setProcessingError({
+          operation: 'inpaint',
+          details: error instanceof Error ? error.message : String(error),
+          retry: () => {
+            void processStroke(stroke)
+          },
         })
-        if (mountedRef.current) {
-          currentLineRef.current = createEmptyLine()
-          drawPreview()
-          setProcessingError({
-            operation: 'inpaint',
-            details: error instanceof Error ? error.message : String(error),
-            retry: () => {
-              currentLineRef.current = stroke
-              void processStroke()
-            },
-          })
-        }
       } finally {
-        if (snapshot) {
-          snapshot.width = 0
-          snapshot.height = 0
-        }
         loading.close()
       }
-    }
-    const onPointerStart = (ev: PointerEvent) => {
-      if (
-        !isOriginalLoaded ||
-        processingBusy.current ||
-        activePointerId !== null ||
-        showOriginal ||
-        !ev.isPrimary ||
-        ev.button !== 0
-      ) {
-        return
-      }
-      ev.preventDefault()
-      activePointerId = ev.pointerId
-      canvas.setPointerCapture(ev.pointerId)
-      currentLineRef.current.size =
-        brushSize / canvas.getBoundingClientRect().width
-      const point = getCanvasPoint(ev)
-      onPaint(point.x, point.y)
-    }
-    const onPointerUp = (ev: PointerEvent) => {
-      if (activePointerId !== ev.pointerId) {
-        return
-      }
-      activePointerId = null
-      cancelPaintFrame()
-      const point = getCanvasPoint(ev)
-      const lastPoint = currentLineRef.current.pts.at(-1)
-      if (lastPoint?.x !== point.x || lastPoint?.y !== point.y) {
-        currentLineRef.current.pts.push(point)
-      }
-      drawPreview()
-      if (canvas.hasPointerCapture(ev.pointerId)) {
-        canvas.releasePointerCapture(ev.pointerId)
-      }
-      void processStroke()
-    }
-    const cancelActiveStroke = () => {
-      if (activePointerId === null) return
-      const pointerId = activePointerId
-      activePointerId = null
-      cancelPaintFrame()
-      if (canvas.hasPointerCapture(pointerId)) {
-        canvas.releasePointerCapture(pointerId)
-      }
-      currentLineRef.current = createEmptyLine()
-      drawPreview()
-    }
-    const onPointerCancel = (ev: PointerEvent) => {
-      if (activePointerId === ev.pointerId) cancelActiveStroke()
-    }
-    const onWindowBlur = () => {
-      window.clearTimeout(hideBrushTimeoutRef.current)
-      setShowBrush(false)
-      cancelActiveStroke()
-    }
-    const onVisibilityChange = () => {
-      if (document.hidden) onWindowBlur()
-    }
-    const onStrokeKeyDown = (event: KeyboardEvent) => {
-      if (
-        activePointerId === null ||
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey ||
-        document.querySelector(
-          'dialog[open], [role="dialog"][aria-modal="true"]'
-        )
-      )
-        return
-      event.preventDefault()
-      cancelActiveStroke()
-    }
-
-    const onPointerEnter = (ev: PointerEvent) => {
-      window.clearTimeout(hideBrushTimeoutRef.current)
-      updateBrushPosition(ev)
-      setShowBrush(!showOriginal && !processingBusy.current && isOriginalLoaded)
-    }
-    const onPointerLeave = () => setShowBrush(false)
-
-    canvas.addEventListener('pointerdown', onPointerStart)
-    canvas.addEventListener('pointermove', onPointerMove)
-    canvas.addEventListener('pointerup', onPointerUp)
-    canvas.addEventListener('pointercancel', onPointerCancel)
-    canvas.addEventListener('lostpointercapture', onPointerCancel)
-    canvas.addEventListener('pointerenter', onPointerEnter)
-    canvas.addEventListener('pointerleave', onPointerLeave)
-    window.addEventListener('blur', onWindowBlur)
-    window.addEventListener('keydown', onStrokeKeyDown)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-
-    return () => {
-      cancelPaintFrame()
-      if (brushFrame !== undefined) window.cancelAnimationFrame(brushFrame)
-      if (activePointerId !== null) {
-        if (canvas.hasPointerCapture(activePointerId)) {
-          canvas.releasePointerCapture(activePointerId)
-        }
-        currentLineRef.current = createEmptyLine()
-        // Changing brush settings replaces these handlers mid-stroke. Remove
-        // the cancelled preview too, even when the canvas size/history is stable.
-        if (mountedRef.current) drawPreview()
-      }
-      canvas.removeEventListener('pointerdown', onPointerStart)
-      canvas.removeEventListener('pointermove', onPointerMove)
-      canvas.removeEventListener('pointerup', onPointerUp)
-      canvas.removeEventListener('pointercancel', onPointerCancel)
-      canvas.removeEventListener('lostpointercapture', onPointerCancel)
-      canvas.removeEventListener('pointerenter', onPointerEnter)
-      canvas.removeEventListener('pointerleave', onPointerLeave)
-      window.removeEventListener('blur', onWindowBlur)
-      window.removeEventListener('keydown', onStrokeKeyDown)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-    }
-  }, [
-    brushSize,
-    context,
-    drawPreview,
-    refreshCanvasMask,
-    isOriginalLoaded,
-    currentRender,
-    showOriginal,
-    onloading,
-    scaledBrushSize,
-    original,
-    commitResult,
-  ])
-
-  useEffect(() => {
-    if (!history.entries.length) return
-    const frame = window.requestAnimationFrame(() => {
-      if (!historyListRef.current) return
-      const selected = historyListRef.current.children[history.index] as
-        HTMLElement | undefined
-      historyListRef.current.scrollTo({
-        left: selected
-          ? selected.offsetLeft -
-            historyListRef.current.clientWidth / 2 +
-            selected.offsetWidth / 2
-          : 0,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-          ? 'instant'
-          : 'smooth',
-      })
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [history.index, history.entries])
+    },
+    [isOriginalLoaded, showOriginal, sourceImage, onloading, commitResult]
+  )
 
   function download() {
     if (processingBusy.current || !isOriginalLoaded) return
-    const currRender = currentRender ?? original
-    const source = currRender.currentSrc || currRender.src
     downloadImage(
-      source,
+      sourceImage.currentSrc || sourceImage.src,
       imageFileName(
         file.name,
         currentRender ? 'image/png' : file.type,
@@ -581,14 +241,12 @@ export default function Editor(props: EditorProps) {
 
   const undo = useCallback(() => {
     if (processingBusy.current) return
-    currentLineRef.current = createEmptyLine()
     setHoveredEntryId(undefined)
     dispatchHistory({ type: 'undo' })
   }, [])
 
   const redo = useCallback(() => {
     if (processingBusy.current) return
-    currentLineRef.current = createEmptyLine()
     setHoveredEntryId(undefined)
     dispatchHistory({ type: 'redo' })
   }, [])
@@ -647,117 +305,19 @@ export default function Editor(props: EditorProps) {
   const backTo = useCallback(
     (index: number) => {
       if (processingBusy.current || index === history.index) return
-      currentLineRef.current = createEmptyLine()
       setHoveredEntryId(undefined)
       dispatchHistory({ type: 'select', index })
     },
     [history.index]
   )
 
-  const backHereLabel = message('back_here')
-  const historyStepLabel = message('history_step')
-  const historyItems = useMemo(
-    () =>
-      history.entries.map((render, index) => {
-        return (
-          <div
-            key={render.id}
-            className={
-              index === history.index
-                ? 'rounded-sm ring-2 ring-primary-detail'
-                : ''
-            }
-            style={{
-              position: 'relative',
-              display: 'inline-block',
-              flexShrink: 0,
-            }}
-          >
-            <img
-              src={render.thumbnail}
-              alt={`${historyStepLabel} ${render.id}`}
-              className="transparency-grid rounded-sm object-contain"
-              style={{
-                width: '112px',
-                height: '90px',
-              }}
-            />
-            <Button
-              disabled={isInpaintingLoading}
-              ariaLabel={`${backHereLabel} ${render.id}`}
-              ariaPressed={index === history.index}
-              className="cursor-pointer rounded-sm opacity-100 sm:opacity-0 sm:hover:opacity-100 sm:focus-visible:opacity-100"
-              style={{
-                position: 'absolute',
-                top: '0',
-                left: '0',
-                width: '100%',
-                height: '100%',
-                backgroundColor: 'rgba(0, 0, 0, 0.5)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              onClick={() => backTo(index)}
-              onEnter={event => {
-                if (event.pointerType === 'mouse' && !processingBusy.current)
-                  setHoveredEntryId(render.id)
-              }}
-              onLeave={() => setHoveredEntryId(undefined)}
-            >
-              <div
-                style={{
-                  color: '#fff',
-                  fontSize: '12px',
-                  textAlign: 'center',
-                }}
-              >
-                {backHereLabel}
-              </div>
-            </Button>
-          </div>
-        )
-      }),
-    [history, backTo, isInpaintingLoading, backHereLabel, historyStepLabel]
-  )
-
-  const handleSliderStart = () => {
-    handleSliderChange(brushSize)
-  }
-  const handleSliderChange = (sliderValue: number) => {
-    setShowBrush(true)
-    if (brushRef.current) {
-      const rect = context?.canvas.getBoundingClientRect()
-      const x =
-        (rect
-          ? rect.left + rect.width / 2
-          : document.documentElement.clientWidth / 2) -
-        sliderValue / 2
-      const y =
-        (rect
-          ? rect.top + rect.height / 2
-          : document.documentElement.clientHeight / 2) -
-        sliderValue / 2
-
-      brushRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`
-    }
-    setBrushSize(sliderValue)
-    window.clearTimeout(hideBrushTimeoutRef.current)
-    hideBrushTimeoutRef.current = window.setTimeout(() => {
-      setShowBrush(false)
-    }, BRUSH_HIDE_ON_SLIDER_CHANGE_TIMEOUT)
-  }
-
   const onSuperResolution = useCallback(async () => {
     if (processingBusy.current || !isOriginalLoaded) return
-    const source = currentRender ?? original
-    const plan = getUpscalePlan(source.naturalWidth, source.naturalHeight)
-    if (!plan.ok) return
+    if (!upscalePlan.ok) return
     const loading = onloading()
     setInpaintStage(null)
     setUpscaleStatus({ stage: 'processing_model' })
     setGenerateProgress(0)
-    setIsProcessingLoading(true)
     try {
       // Initialize once: the runtime shares cached/downloaded bytes directly
       // with the session, without a separate full-model existence read.
@@ -781,19 +341,14 @@ export default function Editor(props: EditorProps) {
       loading.signal.throwIfAborted()
       if (!mountedRef.current) return
       setDownloaded(true)
-      setGenerateProgress(0)
-      setIsProcessingLoading(true)
-      // 运行
       const start = Date.now()
       console.log('superResolution_start')
-      // each time based on the last result, the first is the original
-      const newFile = source
       const { default: superResolution } = await waitForAbort(
         import('./adapters/superResolution'),
         loading.signal
       )
       const res = await superResolution(
-        newFile,
+        sourceImage,
         progress => {
           if (mountedRef.current && !loading.signal.aborted)
             setGenerateProgress(progress)
@@ -811,8 +366,6 @@ export default function Editor(props: EditorProps) {
       console.log('superResolution_processed', {
         duration: Date.now() - start,
       })
-
-      // 替换当前图片
     } catch (error) {
       if (loading.signal.aborted) return
       console.error('superResolution', error)
@@ -827,17 +380,14 @@ export default function Editor(props: EditorProps) {
       if (mountedRef.current) {
         setUpscaleStatus(undefined)
         setDownloaded(true)
-        setIsProcessingLoading(false)
       }
     }
-  }, [currentRender, original, isOriginalLoaded, onloading, commitResult])
+  }, [sourceImage, upscalePlan.ok, isOriginalLoaded, onloading, commitResult])
 
   return (
     <div
       aria-busy={isInpaintingLoading || (!isOriginalLoaded && !imageError)}
-      className={[
-        'editor-shell theme-surface flex h-full min-h-0 flex-col items-center overflow-y-auto bg-canvas px-3 sm:px-6',
-      ].join(' ')}
+      className="editor-shell theme-surface flex h-full min-h-0 flex-col items-center overflow-y-auto bg-canvas px-3 sm:px-6"
     >
       {!!history.evicted && (
         <p
@@ -847,108 +397,84 @@ export default function Editor(props: EditorProps) {
           {message('history_trimmed')}
         </p>
       )}
-      {/* History */}
-      {history.entries.length > 0 && (
-        <div
-          ref={historyListRef}
-          className={[
-            'theme-surface history-scrollbar relative mt-3 flex h-28 w-full max-w-5xl flex-none flex-row items-center gap-4 overflow-x-auto rounded-2xl border border-line bg-panel p-3 shadow-sm',
-          ].join(' ')}
-        >
-          {historyItems}
-        </div>
-      )}
-      {/* 画图 */}
-      <div
-        className={[
-          'relative flex min-h-64 w-full max-w-[min(92vw,90rem)] flex-1 shrink-0 items-center justify-center py-3',
-        ].join(' ')}
-        ref={canvasDiv}
-      >
-        {!isOriginalLoaded && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-canvas p-6 text-center">
-            {imageError ? (
-              <>
-                <p role="alert">{message('editor_image_failed')}</p>
-                <Button onClick={retryImage}>{message('repair_retry')}</Button>
-              </>
-            ) : (
-              <p role="status">{message('editor_image_loading')}</p>
-            )}
-          </div>
-        )}
-        <div className="relative flex items-center justify-center rounded-xl shadow-2xl shadow-black/20">
-          {isOriginalLoaded && (
-            <img
-              src={displayImage.src}
-              alt=""
-              draggable={false}
-              className="editor-image transparency-grid pointer-events-none absolute inset-0 h-full w-full max-w-none rounded-xl"
-            />
+      {!isOriginalLoaded ? (
+        <div className="flex min-h-64 flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
+          {imageError ? (
+            <>
+              <p role="alert">{message('editor_image_failed')}</p>
+              <Button onClick={retryImage}>{message('repair_retry')}</Button>
+            </>
+          ) : (
+            <p role="status">{message('editor_image_loading')}</p>
           )}
-          <canvas
-            className="relative touch-none rounded-xl"
-            style={showBrush ? { cursor: 'none' } : {}}
-            ref={r => {
-              if (r && !context) {
-                const ctx = r.getContext('2d')
-                if (!ctx) throw new Error('Unable to get editor canvas context')
-                setContext(ctx)
-              }
-            }}
-          />
-          {showOriginal && <ImageComparison source={original.src} />}
         </div>
-        {isInpaintingLoading && (
-          <div className="theme-surface absolute inset-0 z-10 flex h-full w-full items-center justify-center rounded-xl bg-panel/90 backdrop-blur-sm">
-            <div
-              ref={modalRef}
-              className="w-4/5 space-y-4 text-center sm:w-1/2"
-            >
-              <p className="text-lg font-black" role="status">
-                {message(cancelling ? 'processing_cancelling' : 'processing')}
-              </p>
-              <p className="text-sm text-muted">
-                {message('processing_description')}
-              </p>
-              {cancelling ? null : inpaintStage ? (
-                <>
-                  <p role="status" className="text-sm text-muted">
-                    {message(inpaintStage)}
-                  </p>
-                  {inpaintStage === 'processing_model' &&
-                    inpaintModelProgress !== undefined && (
+      ) : (
+        <ImageWorkspace
+          ref={workspaceRef}
+          image={displayImage}
+          compareWith={showOriginal ? original.src : undefined}
+          brushSize={brushSize}
+          busy={isInpaintingLoading}
+          onStroke={processStroke}
+          historyControls={
+            <HistoryControls
+              history={history}
+              disabled={isInpaintingLoading}
+              onUndo={undo}
+              onRedo={redo}
+              onSelect={backTo}
+              onPreview={setHoveredEntryId}
+            />
+          }
+        >
+          {isInpaintingLoading && (
+            <div className="theme-surface absolute inset-0 z-10 flex flex-col items-center overflow-y-auto rounded-xl bg-panel/90 p-3 backdrop-blur-sm">
+              <div className="my-auto w-full max-w-lg shrink-0 space-y-3 text-center">
+                <p className="text-lg font-black" role="status">
+                  {message(cancelling ? 'processing_cancelling' : 'processing')}
+                </p>
+                <p className="processing-description text-sm text-muted">
+                  {message('processing_description')}
+                </p>
+                {cancelling ? null : inpaintStage ? (
+                  <>
+                    <p role="status" className="text-sm text-muted">
+                      {message(inpaintStage)}
+                    </p>
+                    {inpaintStage === 'processing_model' &&
+                      inpaintModelProgress !== undefined && (
+                        <Progress
+                          percent={inpaintModelProgress}
+                          label={message('processing_model')}
+                        />
+                      )}
+                  </>
+                ) : (
+                  <>
+                    <p role="status" className="text-sm text-muted">
+                      {upscaleStatus?.stage
+                        ? message(upscaleStatus.stage)
+                        : `${message('upscale_tile')} ${upscaleStatus?.tile ?? 1} / ${upscaleStatus?.total ?? 1}`}
+                    </p>
+                    {!upscaleStatus?.stage && (
                       <Progress
-                        percent={inpaintModelProgress}
-                        label={message('processing_model')}
+                        percent={generateProgress}
+                        label={message('upscale')}
                       />
                     )}
-                </>
-              ) : (
-                <>
-                  <p role="status" className="text-sm text-muted">
-                    {upscaleStatus?.stage
-                      ? message(upscaleStatus.stage)
-                      : `${message('upscale_tile')} ${upscaleStatus?.tile ?? 1} / ${upscaleStatus?.total ?? 1}`}
-                  </p>
-                  {!upscaleStatus?.stage && (
-                    <Progress
-                      percent={generateProgress}
-                      label={message('upscale')}
-                    />
-                  )}
-                  <p className="text-xs text-muted">
-                    {message('upscale_wait')}
-                  </p>
-                </>
-              )}
-              <Button disabled={cancelling} onClick={cancelProcessing}>
-                {message('cancel_processing')}
-              </Button>
+                    <p className="text-xs text-muted">
+                      {message('upscale_wait')}
+                    </p>
+                  </>
+                )}
+                <Button disabled={cancelling} onClick={cancelProcessing}>
+                  {message('cancel_processing')}
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </ImageWorkspace>
+      )}
 
       {!downloaded && (
         <Modal
@@ -971,119 +497,70 @@ export default function Editor(props: EditorProps) {
           </div>
         </Modal>
       )}
-      <div
-        hidden={!showBrush}
-        aria-hidden="true"
-        className="fixed left-0 top-0 rounded-full border border-white/50 bg-red-500/45 shadow-[0_0_0_1px_rgba(0,0,0,0.25)] pointer-events-none"
-        style={{
-          width: `${scaledBrushSize}px`,
-          height: `${scaledBrushSize}px`,
-          transform: `translate3d(-100px, -100px, 0)`,
-        }}
-        ref={brushRef}
-      />
-      {/* 工具栏 */}
-      {isOriginalLoaded && (
-        <p
-          id="upscale-details"
-          className="mb-2 w-full max-w-5xl text-center text-xs leading-5 text-muted"
-        >
-          {sourceImage.naturalWidth} × {sourceImage.naturalHeight} px
-          {' · '}
-          {upscalePlan.ok
-            ? `${message('upscale_output')}: ${upscalePlan.width} × ${upscalePlan.height} px`
-            : message(upscalePlan.reason)}
-        </p>
-      )}
-      <fieldset
-        ref={toolbarRef}
-        tabIndex={-1}
-        disabled={isInpaintingLoading || !isOriginalLoaded}
-        aria-label={message('editor_tools')}
-        className={[
-          'toolbar-enter theme-surface mb-3 grid min-w-0 w-full max-w-5xl flex-none grid-cols-2 items-center gap-2 rounded-2xl border border-line bg-panel/95 p-3 shadow-xl backdrop-blur-xl',
-          'sm:flex sm:flex-row sm:flex-wrap sm:justify-between sm:gap-3',
-        ].join(' ')}
-      >
-        {history.entries.length > 0 && (
-          <div className="col-span-2 flex items-center justify-center gap-2">
-            <Button
-              disabled={!canUndo}
-              className="w-full sm:w-auto"
-              onClick={undo}
-              icon={
-                <svg
-                  aria-hidden="true"
-                  className="w-6 h-6"
-                  width="19"
-                  height="9"
-                  viewBox="0 0 19 9"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-                  <path
-                    d="M2 1C2 0.447715 1.55228 0 1 0C0.447715 0 0 0.447715 0 1H2ZM1 8H0V9H1V8ZM8 9C8.55228 9 9 8.55229 9 8C9 7.44771 8.55228 7 8 7V9ZM16.5963 7.42809C16.8327 7.92721 17.429 8.14016 17.9281 7.90374C18.4272 7.66731 18.6402 7.07103 18.4037 6.57191L16.5963 7.42809ZM16.9468 5.83205L17.8505 5.40396L16.9468 5.83205ZM0 1V8H2V1H0ZM1 9H8V7H1V9ZM1.66896 8.74329L6.66896 4.24329L5.33104 2.75671L0.331035 7.25671L1.66896 8.74329ZM16.043 6.26014L16.5963 7.42809L18.4037 6.57191L17.8505 5.40396L16.043 6.26014ZM6.65079 4.25926C9.67554 1.66661 14.3376 2.65979 16.043 6.26014L17.8505 5.40396C15.5805 0.61182 9.37523 -0.710131 5.34921 2.74074L6.65079 4.25926Z"
-                    fill="currentColor"
-                  />
-                </svg>
-              }
-            >
-              {message('undo')}
-            </Button>
-            <Button
-              disabled={!canRedo}
-              className="w-full sm:w-auto"
-              onClick={redo}
-              icon={<ReplyIcon className="h-6 w-6 -scale-x-100" />}
-            >
-              {message('redo')}
-            </Button>
-          </div>
+      <div className="editor-actions w-full max-w-5xl flex-none">
+        {isOriginalLoaded && (
+          <p
+            id="upscale-details"
+            className="mb-2 text-center text-xs leading-5 text-balance text-muted"
+          >
+            {sourceImage.naturalWidth} × {sourceImage.naturalHeight} px
+            {' · '}
+            {upscalePlan.ok
+              ? `${message('upscale_output')}: ${upscalePlan.width} × ${upscalePlan.height} px`
+              : message(upscalePlan.reason)}
+          </p>
         )}
-        <div className="col-span-2 flex justify-center sm:contents">
-          <Slider
-            label={message('bruch_size')}
-            min={10}
-            max={200}
-            value={brushSize}
-            disabled={showOriginal}
-            onChange={handleSliderChange}
-            onStart={handleSliderStart}
-          />
-        </div>
-        <Button
-          primary={showOriginal}
-          ariaPressed={showOriginal}
-          className="w-full sm:w-auto"
-          icon={<EyeIcon className="w-6 h-6" />}
-          onClick={() => {
-            setShowBrush(false)
-            setHoveredEntryId(undefined)
-            setShowOriginal(current => !current)
-          }}
+        <fieldset
+          ref={toolbarRef}
+          tabIndex={-1}
+          disabled={isInpaintingLoading || !isOriginalLoaded}
+          aria-label={message('editor_tools')}
+          className="toolbar-enter theme-surface mb-3 grid w-full min-w-0 flex-none grid-cols-3 items-center gap-1 rounded-2xl border border-line bg-panel p-2 shadow-lg shadow-black/5 md:flex md:justify-between md:gap-2 md:p-3"
         >
-          {message('original')}
-        </Button>
-        {!showOriginal && (
+          <div className="brush-control col-span-3 px-1 md:contents">
+            <Slider
+              label={message('bruch_size')}
+              min={10}
+              max={200}
+              value={brushSize}
+              disabled={showOriginal}
+              onChange={size => {
+                setBrushSize(size)
+                workspaceRef.current?.previewBrush(size)
+              }}
+              onStart={() => workspaceRef.current?.previewBrush(brushSize)}
+            />
+          </div>
           <Button
-            className="w-full sm:w-auto"
-            disabled={!upscalePlan.ok}
+            primary={showOriginal}
+            ariaPressed={showOriginal}
+            className="!px-1 sm:!px-3"
+            icon={<EyeIcon className="hidden h-5 w-5 min-[380px]:block" />}
+            onClick={() => {
+              setHoveredEntryId(undefined)
+              setShowOriginal(current => !current)
+            }}
+          >
+            {message('original')}
+          </Button>
+          <Button
+            className="!px-1 sm:!px-3"
+            disabled={showOriginal || !upscalePlan.ok}
             ariaDescribedBy="upscale-details"
             onClick={onSuperResolution}
           >
             {message('upscale')}
           </Button>
-        )}
-
-        <Button
-          primary
-          className="col-span-2 w-full sm:w-auto"
-          icon={<DownloadIcon className="w-6 h-6" />}
-          onClick={download}
-        >
-          {message('download')}
-        </Button>
-      </fieldset>
+          <Button
+            primary
+            className="!px-1 sm:!px-4"
+            icon={<DownloadIcon className="hidden h-5 w-5 min-[380px]:block" />}
+            onClick={download}
+          >
+            {message('download')}
+          </Button>
+        </fieldset>
+      </div>
       {processingError && (
         <Modal
           ariaLabel={message('processing_failed')}
