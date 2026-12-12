@@ -19,10 +19,14 @@ for (const check of [
     },
   },
   {
-    name: 'brush masks match source-resolution coverage using only the stroke bounds',
+    name: 'brush masks match source-resolution coverage with bounded readback',
     path: '/tests/browser-preprocess.mjs',
     exportName: 'runStrokeMaskSmoke',
-    expected: { localReadbacks: [[64, 64]], strips: 2, tinyTapSelected: true },
+    expected: {
+      localReadbacks: [[1503, 351, 66, 66]],
+      strips: 2,
+      tinyTapSelected: true,
+    },
   },
   {
     name: 'strip preprocessing preserves RGB, alpha and scaled masks',

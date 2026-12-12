@@ -24,7 +24,8 @@ async function readPixelBatches(
   height: number,
   paint: (context: CanvasRenderingContext2D) => void,
   consume: (data: Uint8ClampedArray, start: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  region = { left: 0, top: 0, columns: width, rows: height }
 ) {
   await yieldForCancellation(signal)
   const canvas = document.createElement('canvas')
@@ -38,11 +39,12 @@ async function readPixelBatches(
     // Draw once so scaling and interpolation are identical across strip edges.
     paint(ctx)
     // Bound each temporary RGBA array instead of reading the entire image at once.
-    const rowsPerBatch = Math.max(1, Math.floor(1_000_000 / width))
-    for (let y = 0; y < height; y += rowsPerBatch) {
+    const { left, top, columns, rows } = region
+    const rowsPerBatch = Math.max(1, Math.floor(1_000_000 / columns))
+    for (let y = 0; y < rows; y += rowsPerBatch) {
       await yieldForCancellation(signal)
-      const rows = Math.min(rowsPerBatch, height - y)
-      consume(ctx.getImageData(0, y, width, rows).data, y * width)
+      const count = Math.min(rowsPerBatch, rows - y)
+      consume(ctx.getImageData(left, top + y, columns, count).data, y * columns)
     }
   } finally {
     canvas.width = 0
@@ -120,8 +122,8 @@ export function readMask(image: PixelSource, signal?: AbortSignal) {
   return readResizedMask(image, width, height, signal)
 }
 
-// The model needs a full single-channel mask, but a local correction doesn't
-// need a full RGBA canvas. Rasterize only the stroke bounds at source scale.
+// Translating a path into a cropped bitmap changes edge coverage on some
+// rasterizers. Keep native canvas coordinates and restrict only the readback.
 async function readStrokeMask(
   stroke: BrushStroke,
   width: number,
@@ -132,7 +134,8 @@ async function readStrokeMask(
   if (!stroke.size || !stroke.pts.length) return output
   // At high magnification one output pixel can be wider than the brush.
   const diameter = Math.max(1, stroke.size * width)
-  const radius = diameter / 2
+  // Include the antialiasing fringe beyond the geometric bounds.
+  const radius = diameter / 2 + 1
   let minX = width,
     minY = height,
     maxX = 0,
@@ -149,15 +152,10 @@ async function readStrokeMask(
   const rows = Math.min(height, Math.ceil(maxY + radius)) - top
   let rowOffset = top * width + left
   await readPixelBatches(
-    columns,
-    rows,
-    ctx => {
-      ctx.translate(-left, -top)
-      drawStroke(ctx, { pts: stroke.pts, size: diameter / width }, 'white', {
-        width,
-        height,
-      })
-    },
+    width,
+    height,
+    ctx =>
+      drawStroke(ctx, { pts: stroke.pts, size: diameter / width }, 'white'),
     data => {
       // White on a transparent canvas: coverage marks the selected pixels.
       for (let start = 0; start < data.length; start += columns * 4) {
@@ -167,7 +165,8 @@ async function readStrokeMask(
         rowOffset += width
       }
     },
-    signal
+    signal,
+    { left, top, columns, rows }
   )
   return output
 }

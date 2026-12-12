@@ -66,15 +66,32 @@ export default forwardRef<WorkspaceHandle, WorkspaceProps>(
     useLayoutEffect(() => {
       const element = gestures.stageRef.current
       if (!element) return
+      // Initialize before the first paint; ResizeObserver delivers its first
+      // notification asynchronously, after the toolbar may already be enabled.
+      const style = getComputedStyle(element)
+      const bounds = element.getBoundingClientRect()
+      const resize = (width: number, height: number) => {
+        if (width < 1 || height < 1) return
+        const next = { width: Math.floor(width), height: Math.floor(height) }
+        setArea(previous =>
+          previous.width === next.width && previous.height === next.height
+            ? previous
+            : next
+        )
+      }
+      resize(
+        bounds.width -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight),
+        bounds.height -
+          parseFloat(style.paddingTop) -
+          parseFloat(style.paddingBottom)
+      )
       // Observe the content box, including changes caused by wrapping controls
       // or translated labels rather than just window resize events.
       const observer = new ResizeObserver(entries => {
         const rect = entries[0]?.contentRect
-        if (!rect || rect.width < 1 || rect.height < 1) return
-        setArea({
-          width: Math.floor(rect.width),
-          height: Math.floor(rect.height),
-        })
+        if (rect) resize(rect.width, rect.height)
       })
       observer.observe(element)
       return () => observer.disconnect()

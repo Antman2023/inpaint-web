@@ -5,7 +5,7 @@ import {
 } from '../src/adapters/preprocess.ts'
 import { drawStroke } from '../src/brush.ts'
 
-// Compare the cropped rasterization against a full-size native canvas, including
+// Compare the bounded readback against a full-size native canvas, including
 // points at the image boundary and a long stroke spanning multiple readbacks.
 export async function runStrokeMaskSmoke() {
   const reference = document.createElement('canvas')
@@ -29,7 +29,7 @@ export async function runStrokeMaskSmoke() {
   }
   try {
     CanvasRenderingContext2D.prototype.getImageData = function (...args) {
-      reads.push([this.canvas.width, this.canvas.height])
+      reads.push(args.slice(0, 4))
       return read.apply(this, args)
     }
     await compare(2048, 1536, 1 / 32, [{ x: 0.75, y: 0.25 }])
